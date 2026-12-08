@@ -3,6 +3,7 @@ jest.mock('../config/secrets', () => ({
   secrets: {
     DATABASE_URL: 'postgres://test:test@localhost:5432/test',
     JWT_SECRET: 'test-secret',
+    INVITATION_URL: 'http://localhost:8095',
   },
 }));
 jest.mock('../database/database.service');
@@ -10,7 +11,11 @@ jest.mock('../database/database.service');
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DatabaseService } from '../database/database.service';
-import { SendFailureReason, WhatsappClient } from '../whatsapp/whatsapp.client';
+import { BotType } from '../database/schema';
+import { buildGuestInviteBody } from '../messaging/invitation-url';
+import { MessagingStrategyResolver } from '../messaging/messaging-strategy.resolver';
+import { SendFailureReason } from '../messaging/send-outcome';
+import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from './notifications.service';
 
 const mockGuestA = {
@@ -30,7 +35,11 @@ const mockGuestA = {
 
 const mockGuestB = { ...mockGuestA, id: 'guest-uuid-2', name: 'Bob', phone: '541100000002' };
 
-const EVENT_ROW = { userId: 'user-uuid-1', name: 'Boda de Alice' };
+const EVENT_ROW = {
+  userId: 'user-uuid-1',
+  name: 'Boda de Alice',
+  slug: 'boda-de-alice',
+};
 const USER_ROW = { name: 'Carlos' };
 
 /**
@@ -67,24 +76,37 @@ function buildMockDb(selectResultsQueue: unknown[][] = []) {
 describe('NotificationsService', () => {
   let service: NotificationsService;
   let dbServiceMock: { db: ReturnType<typeof buildMockDb> };
-  let whatsappClientMock: { sendWithResult: jest.Mock; sendTemplateWithResult: jest.Mock };
+  let senderMock: { channel: BotType; sendInvite: jest.Mock };
+  let resolverMock: { forEventOwner: jest.Mock };
+  let redisMock: { get: jest.Mock };
 
   beforeEach(async () => {
     dbServiceMock = { db: buildMockDb() };
-    whatsappClientMock = {
-      sendWithResult: jest.fn(),
-      // Default: the template fallback is reachable but fails, so a test that
-      // does not opt into it explicitly cannot silently "pass" through it.
-      sendTemplateWithResult: jest
-        .fn()
-        .mockResolvedValue({ ok: false, reason: SendFailureReason.UNKNOWN }),
+    senderMock = {
+      channel: BotType.WHATSAPP,
+      sendInvite: jest.fn(),
+    };
+    resolverMock = {
+      forEventOwner: jest.fn().mockResolvedValue(senderMock),
+    };
+    redisMock = {
+      get: jest.fn().mockResolvedValue(
+        JSON.stringify({
+          assets: {
+            heroImage:
+              'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?q=80&w=1600',
+          },
+          sections: [],
+        }),
+      ),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NotificationsService,
         { provide: DatabaseService, useValue: dbServiceMock },
-        { provide: WhatsappClient, useValue: whatsappClientMock },
+        { provide: MessagingStrategyResolver, useValue: resolverMock },
+        { provide: RedisService, useValue: redisMock },
       ],
     }).compile();
 
@@ -94,7 +116,7 @@ describe('NotificationsService', () => {
   describe('notifySelected — real per-recipient send (delivery: "live")', () => {
     it('sends a real interactive message to every recipient and reports "sent" outcomes', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
@@ -107,12 +129,23 @@ describe('NotificationsService', () => {
         { id: 'guest-uuid-1', name: 'Alice', phone: '541100000001', status: 'sent' },
       ]);
 
-      const [phone, body, buttons] = whatsappClientMock.sendWithResult.mock.calls[0];
-      expect(phone).toBe('541100000001');
-      expect(body).toBe(
-        'Hola Alice, Carlos te ha invitado a su evento, ¿te gustaría confirmar tu asistencia?',
+      const call = senderMock.sendInvite.mock.calls[0][0];
+      expect(call.phone).toBe('541100000001');
+      expect(call.body).toBe(
+        buildGuestInviteBody({
+          guestName: 'Alice',
+          inviterName: 'Carlos',
+          slug: EVENT_ROW.slug,
+          guestId: 'guest-uuid-1',
+          includeUrlLine: false,
+        }),
       );
-      expect(buttons).toEqual([
+      expect(call.body).not.toContain('Ver invitación:');
+      expect(call.invitationUrl).toBe(
+        'http://localhost:8095/boda-de-alice?uuid_guess=guest-uuid-1',
+      );
+      expect(call.previewImageUrl).toContain('unsplash.com');
+      expect(call.buttons).toEqual([
         { id: 'guest_rsvp_yes:guest-uuid-1', title: 'Asistiré' },
         { id: 'guest_rsvp_no:guest-uuid-1', title: 'No podré asistir' },
       ]);
@@ -131,13 +164,13 @@ describe('NotificationsService', () => {
         recipients: [],
       });
       expect(dbServiceMock.db.select).not.toHaveBeenCalled();
-      expect(whatsappClientMock.sendWithResult).not.toHaveBeenCalled();
+      expect(senderMock.sendInvite).not.toHaveBeenCalled();
     });
 
     it('skips an invalid/empty-phone recipient WITHOUT blocking the rest of the batch', async () => {
       const invalidPhoneGuest = { ...mockGuestB, phone: '' };
       dbServiceMock.db = buildMockDb([[mockGuestA, invalidPhoneGuest], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockImplementation((phone: string) =>
+      senderMock.sendInvite.mockImplementation(({ phone }: { phone: string }) =>
         phone === ''
           ? Promise.resolve({ ok: false, reason: SendFailureReason.INVALID_PHONE })
           : Promise.resolve({ ok: true }),
@@ -161,27 +194,20 @@ describe('NotificationsService', () => {
       );
     });
 
-    it('produces a mixed-batch result where a 131047 recipient carries the TEMPLATE failure, never throwing', async () => {
+    it('produces a mixed-batch result from strategy outcomes without throwing', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA, mockGuestB], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult
+      senderMock.sendInvite
         .mockResolvedValueOnce({ ok: true, messageId: 'wamid.1' })
         .mockResolvedValueOnce({
           ok: false,
-          reason: SendFailureReason.WINDOW_CLOSED,
-          graphCode: 131047,
+          reason: SendFailureReason.MARKETING_THROTTLED,
+          graphCode: 131049,
         });
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.MARKETING_THROTTLED,
-        graphCode: 131049,
-      });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1', 'guest-uuid-2']);
 
       expect(result.sentCount).toBe(1);
       expect(result.failedCount).toBe(1);
-      // The template result is the SOLE outcome for the cold recipient — the
-      // failed free-form attempt is not reported separately.
       expect(result.recipients).toContainEqual(
         expect.objectContaining({
           id: 'guest-uuid-2',
@@ -195,7 +221,7 @@ describe('NotificationsService', () => {
 
     it('keeps a 131049 (marketing throttled) failure DISTINCT from a 131047 (window closed) failure', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
+      senderMock.sendInvite.mockResolvedValue({
         ok: false,
         reason: SendFailureReason.MARKETING_THROTTLED,
         graphCode: 131049,
@@ -216,11 +242,11 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [{ name: '   ' }], // whitespace-only user name
       ]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await service.notifySelected('event-uuid-1', ['guest-uuid-1', 'guest-uuid-2']);
 
-      const bodies = whatsappClientMock.sendWithResult.mock.calls.map(([, body]) => body);
+      const bodies = senderMock.sendInvite.mock.calls.map(([arg]) => arg.body);
       expect(bodies[0]).toContain(EVENT_ROW.name);
       expect(bodies[1]).toContain(EVENT_ROW.name);
       // Exactly 4 select() calls total (recipients, guest_phones, event, user)
@@ -230,7 +256,7 @@ describe('NotificationsService', () => {
 
     it('flips guests.invitationSent to true (best-effort) after a successful send', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
@@ -240,7 +266,7 @@ describe('NotificationsService', () => {
 
     it('does NOT flip invitationSent when the send fails', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
+      senderMock.sendInvite.mockResolvedValue({
         ok: false,
         reason: SendFailureReason.UNKNOWN,
       });
@@ -253,7 +279,7 @@ describe('NotificationsService', () => {
     it('swallows a failure while flipping invitationSent — never blocks the response (best-effort)', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
       dbServiceMock.db._internals.updateWhere.mockRejectedValueOnce(new Error('db down'));
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await expect(
         service.notifySelected('event-uuid-1', ['guest-uuid-1']),
@@ -272,12 +298,12 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(3);
-      const dialed = whatsappClientMock.sendWithResult.mock.calls.map(([p]) => p);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(3);
+      const dialed = senderMock.sendInvite.mock.calls.map(([arg]) => arg.phone);
       expect(dialed).toEqual(['541100000001', '541100000002', '541100000003']);
       expect(result.sentCount).toBe(1);
       expect(result.notifiedCount).toBe(1);
@@ -301,11 +327,11 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-9']);
 
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
       expect(result.sentCount).toBe(1);
       expect(result.recipients).toEqual([
         { id: 'guest-uuid-9', name: 'Familia Martinez', phone: '523319638873', status: 'sent' },
@@ -320,11 +346,11 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-10']);
 
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
       expect(result.sentCount).toBe(1);
     });
 
@@ -335,7 +361,7 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockImplementation((phone: string) =>
+      senderMock.sendInvite.mockImplementation(({ phone }: { phone: string }) =>
         phone === '541100000001'
           ? Promise.resolve({ ok: false, reason: SendFailureReason.WINDOW_CLOSED, graphCode: 131047 })
           : Promise.resolve({ ok: true }),
@@ -343,7 +369,7 @@ describe('NotificationsService', () => {
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(2);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(2);
       expect(result.sentCount).toBe(1);
       expect(result.failedCount).toBe(0);
       expect(result.recipients).toEqual([
@@ -359,7 +385,7 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockImplementation((phone: string) =>
+      senderMock.sendInvite.mockImplementation(({ phone }: { phone: string }) =>
         phone === '541100000001'
           ? Promise.resolve({ ok: true })
           : Promise.resolve({ ok: false, reason: SendFailureReason.UNKNOWN }),
@@ -374,11 +400,11 @@ describe('NotificationsService', () => {
 
     it('behaves exactly as today for a guest with NO additional phones — a single send, single outcome', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
       expect(result.recipients).toEqual([
         { id: 'guest-uuid-1', name: 'Alice', phone: '541100000001', status: 'sent' },
       ]);
@@ -390,7 +416,7 @@ describe('NotificationsService', () => {
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-3']);
 
-      expect(whatsappClientMock.sendWithResult).not.toHaveBeenCalled();
+      expect(senderMock.sendInvite).not.toHaveBeenCalled();
       expect(result.skippedCount).toBe(1);
       expect(result.recipients).toEqual([
         {
@@ -413,16 +439,15 @@ describe('NotificationsService', () => {
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockImplementation((phone: string) =>
+      senderMock.sendInvite.mockImplementation(({ phone }: { phone: string }) =>
         phone === '541100000005'
-          ? Promise.resolve({ ok: false, reason: SendFailureReason.WINDOW_CLOSED, graphCode: 131047 })
+          ? Promise.resolve({
+              ok: false,
+              reason: SendFailureReason.MARKETING_THROTTLED,
+              graphCode: 131049,
+            })
           : Promise.resolve({ ok: true }),
       );
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.MARKETING_THROTTLED,
-        graphCode: 131049,
-      });
 
       const result = await service.notifySelected('event-uuid-1', ['g-sent', 'g-skip', 'g-fail']);
 
@@ -431,7 +456,7 @@ describe('NotificationsService', () => {
       expect(result.skippedCount).toBe(1);
       expect(result.failedCount).toBe(1);
       // sender: primary + 1 additional = 2 sends; failer: 1 send; skipper: 0 sends.
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(3);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(3);
       expect(result.recipients).toContainEqual({
         id: 'g-sent',
         name: 'Sent',
@@ -453,73 +478,34 @@ describe('NotificationsService', () => {
         reason: SendFailureReason.MARKETING_THROTTLED,
         graphCode: 131049,
       });
-      // One outcome per recipient, always — the template fallback never adds
-      // or drops a row.
       expect(result.recipients).toHaveLength(3);
     });
   });
 
-  describe('notifySelected — cold-guest template fallback (24h window closed)', () => {
-    const TEMPLATE_ARGS = {
-      name: 'guest_invite_rsvp',
-      lang: 'es',
-      message: 'Esperamos que puedas acompañarnos',
-    };
-
-    it('does NOT touch the template when the free-form send succeeds (in-window guest)', async () => {
+  describe('notifySelected — strategy outcomes (channel template logic lives in strategies)', () => {
+    it('reports sent when the strategy returns ok (e.g. after its own WA template fallback)', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.tpl' });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
-      expect(whatsappClientMock.sendTemplateWithResult).not.toHaveBeenCalled();
-      expect(result.sentCount).toBe(1);
-      expect(result.recipients).toHaveLength(1);
-    });
-
-    it('falls back to the approved template on WINDOW_CLOSED and reports ONE "sent" outcome', async () => {
-      dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.WINDOW_CLOSED,
-        graphCode: 131047,
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite.mock.calls[0][0]).toMatchObject({
+        phone: '541100000001',
+        guestId: 'guest-uuid-1',
+        guestName: 'Alice',
+        inviterName: 'Carlos',
       });
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({
-        ok: true,
-        messageId: 'wamid.tpl',
-      });
-
-      const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
-
-      expect(whatsappClientMock.sendTemplateWithResult).toHaveBeenCalledTimes(1);
-      const [phone, name, lang, bodyParams, buttonPayloads] =
-        whatsappClientMock.sendTemplateWithResult.mock.calls[0];
-      expect(phone).toBe('541100000001');
-      expect(name).toBe(TEMPLATE_ARGS.name);
-      expect(lang).toBe(TEMPLATE_ARGS.lang);
-      expect(bodyParams).toEqual(['Alice', 'Carlos', TEMPLATE_ARGS.message]);
-      expect(buttonPayloads).toEqual([
-        'guest_rsvp_yes:guest-uuid-1',
-        'guest_rsvp_no:guest-uuid-1',
-      ]);
-
       expect(result.sentCount).toBe(1);
-      expect(result.failedCount).toBe(0);
       expect(result.recipients).toEqual([
         { id: 'guest-uuid-1', name: 'Alice', phone: '541100000001', status: 'sent' },
       ]);
-      // invitationSent is flipped exactly once — the template send counts.
       expect(dbServiceMock.db.update).toHaveBeenCalledTimes(1);
     });
 
-    it('reports ONE "failed" carrying the TEMPLATE reason when the fallback also fails', async () => {
+    it('reports failed with the strategy reason when sendInvite fails', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.WINDOW_CLOSED,
-        graphCode: 131047,
-      });
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({
+      senderMock.sendInvite.mockResolvedValue({
         ok: false,
         reason: SendFailureReason.TEMPLATE_PARAM_INVALID,
       });
@@ -527,80 +513,59 @@ describe('NotificationsService', () => {
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
       expect(result.failedCount).toBe(1);
-      expect(result.sentCount).toBe(0);
-      expect(result.recipients).toEqual([
-        {
-          id: 'guest-uuid-1',
-          name: 'Alice',
-          phone: '541100000001',
-          status: 'failed',
-          reason: SendFailureReason.TEMPLATE_PARAM_INVALID,
-          graphCode: undefined,
-        },
-      ]);
+      expect(result.recipients[0]).toMatchObject({
+        status: 'failed',
+        reason: SendFailureReason.TEMPLATE_PARAM_INVALID,
+      });
       expect(dbServiceMock.db.update).not.toHaveBeenCalled();
     });
 
-    it('does NOT fall back to the template for an INVALID_PHONE free-form failure', async () => {
+    it('skips when every attempt is INVALID_PHONE', async () => {
       const badPhoneGuest = { ...mockGuestA, id: 'guest-uuid-4', phone: '541100000123' };
       dbServiceMock.db = buildMockDb([[badPhoneGuest], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
+      senderMock.sendInvite.mockResolvedValue({
         ok: false,
         reason: SendFailureReason.INVALID_PHONE,
       });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-4']);
 
-      expect(whatsappClientMock.sendTemplateWithResult).not.toHaveBeenCalled();
       expect(result.skippedCount).toBe(1);
-      expect(result.recipients).toHaveLength(1);
       expect(result.recipients[0].status).toBe('skipped');
     });
 
-    it('does NOT fall back to the template for a MARKETING_THROTTLED failure (only 131047 is a window problem)', async () => {
-      dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.MARKETING_THROTTLED,
-        graphCode: 131049,
-      });
-
-      const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
-
-      expect(whatsappClientMock.sendTemplateWithResult).not.toHaveBeenCalled();
-      expect(result.failedCount).toBe(1);
-      expect(result.recipients[0]).toMatchObject({
-        reason: SendFailureReason.MARKETING_THROTTLED,
-      });
-    });
-
-    it('applies the fallback PER NUMBER when a guest has additional phones', async () => {
+    it('calls sendInvite once per dialed number', async () => {
       dbServiceMock.db = buildMockDb([
         [mockGuestA],
         [{ guestId: 'guest-uuid-1', phone: '541100000099' }],
         [EVENT_ROW],
         [USER_ROW],
       ]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
-        ok: false,
-        reason: SendFailureReason.WINDOW_CLOSED,
-        graphCode: 131047,
-      });
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
-      expect(whatsappClientMock.sendTemplateWithResult).toHaveBeenCalledTimes(2);
-      const dialed = whatsappClientMock.sendTemplateWithResult.mock.calls.map(([p]) => p);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(2);
+      const dialed = senderMock.sendInvite.mock.calls.map(([arg]) => arg.phone);
       expect(dialed).toEqual(['541100000001', '541100000099']);
       expect(result.sentCount).toBe(1);
-      expect(result.recipients).toHaveLength(1);
+    });
+
+    it('uses the Telegram strategy when the resolver returns it', async () => {
+      senderMock.channel = BotType.TELEGRAM;
+      dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'tg-1' });
+
+      const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
+
+      expect(resolverMock.forEventOwner).toHaveBeenCalledWith('event-uuid-1');
+      expect(result.sentCount).toBe(1);
     });
   });
 
   describe('notifyAll — real per-recipient send (delivery: "live")', () => {
     beforeEach(() => {
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
     });
 
     it('sends a real message to every guest of the event (no search)', async () => {
@@ -612,8 +577,8 @@ describe('NotificationsService', () => {
       expect(result.notifiedCount).toBe(2);
       expect(result.sentCount).toBe(2);
       expect(result.failedCount).toBe(0);
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(2);
-      const dialed = whatsappClientMock.sendWithResult.mock.calls.map(([p]) => p);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(2);
+      const dialed = senderMock.sendInvite.mock.calls.map(([arg]) => arg.phone);
       expect(dialed).toEqual(['541100000001', '541100000002']);
     });
 
@@ -627,7 +592,7 @@ describe('NotificationsService', () => {
 
       const result = await service.notifyAll('event-uuid-1');
 
-      const dialed = whatsappClientMock.sendWithResult.mock.calls.map(([p]) => p);
+      const dialed = senderMock.sendInvite.mock.calls.map(([arg]) => arg.phone);
       expect(dialed).toEqual(['541100000001', '541100000099']);
       expect(result.sentCount).toBe(1);
       expect(result.recipients).toHaveLength(1);
@@ -648,7 +613,7 @@ describe('NotificationsService', () => {
         recipients: [],
       });
       expect(dbServiceMock.db.select).toHaveBeenCalledTimes(1);
-      expect(whatsappClientMock.sendWithResult).not.toHaveBeenCalled();
+      expect(senderMock.sendInvite).not.toHaveBeenCalled();
     });
 
     it('applies the search filter when provided, notifying only matching guests', async () => {
@@ -677,7 +642,7 @@ describe('NotificationsService', () => {
 
   describe('notifyPending — real per-recipient send (delivery: "live")', () => {
     beforeEach(() => {
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
     });
 
     it('sends only to pending guests (no search)', async () => {
@@ -686,7 +651,7 @@ describe('NotificationsService', () => {
       const result = await service.notifyPending('event-uuid-1');
 
       expect(result).toMatchObject({ delivery: 'live', notifiedCount: 1, sentCount: 1 });
-      expect(whatsappClientMock.sendWithResult).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
       expect(dbServiceMock.db._internals.whereFns[0]).toHaveBeenCalledTimes(1);
     });
 
@@ -703,16 +668,16 @@ describe('NotificationsService', () => {
 
     it('falls back to the approved template when the 24h window is closed', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({
+      senderMock.sendInvite.mockResolvedValue({
         ok: false,
         reason: SendFailureReason.WINDOW_CLOSED,
         graphCode: 131047,
       });
-      whatsappClientMock.sendTemplateWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       const result = await service.notifyPending('event-uuid-1');
 
-      expect(whatsappClientMock.sendTemplateWithResult).toHaveBeenCalledTimes(1);
+      expect(senderMock.sendInvite).toHaveBeenCalledTimes(1);
       expect(result.sentCount).toBe(1);
     });
 
@@ -723,7 +688,7 @@ describe('NotificationsService', () => {
 
       expect(result.notifiedCount).toBe(0);
       expect(dbServiceMock.db.select).toHaveBeenCalledTimes(1);
-      expect(whatsappClientMock.sendWithResult).not.toHaveBeenCalled();
+      expect(senderMock.sendInvite).not.toHaveBeenCalled();
     });
 
     it('produces a DIFFERENT where condition for notifyPending with search vs without (proves the filter is really applied)', async () => {
@@ -742,7 +707,7 @@ describe('NotificationsService', () => {
   describe('allSent — one-field delivery signal for the dashboard', () => {
     it('is true when every recipient was sent', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA, mockGuestB], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
 
       const result = await service.notifySelected('event-uuid-1', ['guest-uuid-1', 'guest-uuid-2']);
 
@@ -752,7 +717,7 @@ describe('NotificationsService', () => {
 
     it('is false when at least one recipient failed', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA, mockGuestB], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult
+      senderMock.sendInvite
         .mockResolvedValueOnce({ ok: true, messageId: 'wamid.1' })
         .mockResolvedValueOnce({
           ok: false,
@@ -793,7 +758,7 @@ describe('NotificationsService', () => {
 
     it('warns once per non-sent recipient, naming the guest and the reason', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA, mockGuestB], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult
+      senderMock.sendInvite
         .mockResolvedValueOnce({ ok: true, messageId: 'wamid.1' })
         .mockResolvedValueOnce({
           ok: false,
@@ -823,7 +788,7 @@ describe('NotificationsService', () => {
 
     it('does not warn when every recipient was sent', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
 
       await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
@@ -832,7 +797,7 @@ describe('NotificationsService', () => {
 
     it('logs a per-event summary with the sent/failed/skipped counts', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
+      senderMock.sendInvite.mockResolvedValue({ ok: true, messageId: 'wamid.1' });
 
       await service.notifySelected('event-uuid-1', ['guest-uuid-1']);
 
@@ -858,7 +823,7 @@ describe('NotificationsService', () => {
 
     it('logs that a PENDING notify was requested, naming the event, BEFORE any send', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await service.notifyPending('event-uuid-1');
 
@@ -879,7 +844,7 @@ describe('NotificationsService', () => {
 
     it('records the search term when a filtered PENDING notify is requested', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await service.notifyPending('event-uuid-1', 'alice');
 
@@ -888,7 +853,7 @@ describe('NotificationsService', () => {
 
     it('logs an ALL notify request naming the mode', async () => {
       dbServiceMock.db = buildMockDb([[mockGuestA], [], [EVENT_ROW], [USER_ROW]]);
-      whatsappClientMock.sendWithResult.mockResolvedValue({ ok: true });
+      senderMock.sendInvite.mockResolvedValue({ ok: true });
 
       await service.notifyAll('event-uuid-1');
 

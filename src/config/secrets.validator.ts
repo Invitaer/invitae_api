@@ -18,6 +18,7 @@ const SECRETS: SecretConfig[] = [
   { name: 'WHATSAPP_APP_SECRET', required: true },
   { name: 'WHATSAPP_VERIFY_TOKEN', required: true },
   { name: 'WHATSAPP_PHONE_NUMBER_ID', required: true },
+  { name: 'TELEGRAM_BOT_TOKEN', required: false },
   { name: 'SMS_API_URL', required: true },
   { name: 'SMS_API_TOKEN', required: true },
   { name: 'MAIL_HOST', required: true },

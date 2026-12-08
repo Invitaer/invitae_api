@@ -15,7 +15,7 @@ import * as request from 'supertest';
 import { AdminUsersController } from './admin-users.controller';
 import { AdminUsersService } from './admin-users.service';
 import { AuthUser } from '../../auth/interfaces/auth-user.interface';
-import { UserRole } from '../../database/schema';
+import { BotType, UserRole } from '../../database/schema';
 
 // --- Fixtures ---
 
@@ -31,6 +31,7 @@ const MOCK_ADMIN_USER = {
   email: 'alice@test.com',
   name: 'Alice',
   role: UserRole.USER,
+  botType: BotType.TELEGRAM,
   createdAt: new Date().toISOString(),
 };
 
@@ -39,6 +40,7 @@ const MOCK_ADMIN_USER_2 = {
   email: 'bob@test.com',
   name: 'Bob',
   role: UserRole.ADMIN,
+  botType: BotType.WHATSAPP,
   createdAt: new Date().toISOString(),
 };
 

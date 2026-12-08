@@ -1,10 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { secrets } from '../config/secrets';
+import {
+  SendFailureReason,
+  SendOutcome,
+} from '../messaging/send-outcome';
 import { normalizeWhatsappRecipient } from './phone.util';
 import {
   MAX_TEMPLATE_PARAM_LENGTH,
   validateTemplateParam,
 } from './guest-invite-template.const';
+
+export { SendFailureReason, type SendOutcome } from '../messaging/send-outcome';
 
 interface InteractiveButton {
   id: string;
@@ -16,30 +22,6 @@ interface InteractiveListRow {
   title: string;
   description?: string;
 }
-
-/**
- * Distinguishes WHY an outbound send failed. `WINDOW_CLOSED` (Graph 131047)
- * and `MARKETING_THROTTLED` (Graph 131049) are kept separate on purpose —
- * the operator remedy differs: 131047 means "ask the recipient to message
- * us first", 131049 means "wait, WhatsApp throttled this number".
- */
-export enum SendFailureReason {
-  WINDOW_CLOSED = 'window_closed',
-  MARKETING_THROTTLED = 'marketing_throttled',
-  INVALID_PHONE = 'invalid_phone',
-  /**
-   * A template parameter would be rejected by Graph (`132012` shape,
-   * `132005` length). Kept distinct because the operator remedy is "fix the
-   * copy", never "retry" — no Graph round-trip is spent on it.
-   */
-  TEMPLATE_PARAM_INVALID = 'template_param_invalid',
-  TRANSPORT = 'transport',
-  UNKNOWN = 'unknown',
-}
-
-export type SendOutcome =
-  | { ok: true; messageId?: string }
-  | { ok: false; reason: SendFailureReason; graphCode?: number };
 
 const GRAPH_CODE_TO_REASON: Partial<Record<number, SendFailureReason>> = {
   131047: SendFailureReason.WINDOW_CLOSED,

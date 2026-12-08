@@ -6,10 +6,25 @@ export enum UserRole {
   SUPER_ADMIN = 'SUPER_ADMIN',
 }
 
+/**
+ * Which messaging bot an organizer uses for host commands AND guest
+ * invitation notifications. Default is Telegram while WhatsApp Cloud API
+ * access is being sorted out.
+ */
+export enum BotType {
+  TELEGRAM = 'telegram',
+  WHATSAPP = 'whatsapp',
+}
+
 export const userRoleEnum = pgEnum('user_role', [
   UserRole.ADMIN,
   UserRole.USER,
   UserRole.SUPER_ADMIN,
+]);
+
+export const botTypeEnum = pgEnum('bot_type', [
+  BotType.TELEGRAM,
+  BotType.WHATSAPP,
 ]);
 
 export const users = pgTable('users', {
@@ -18,6 +33,7 @@ export const users = pgTable('users', {
   password: varchar('password', { length: 255 }),
   name: varchar('name', { length: 255 }).notNull(),
   role: userRoleEnum('role').notNull().default(UserRole.USER),
+  botType: botTypeEnum('bot_type').notNull().default(BotType.TELEGRAM),
   /**
    * When the user proved they own this address. NULL means unconfirmed, and
    * `AuthService.login` refuses those accounts — so this column is a login

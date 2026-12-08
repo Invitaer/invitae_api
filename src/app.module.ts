@@ -11,6 +11,7 @@ import { InvitaeModule } from './invitae/invitae.module';
 import { AuthModule } from './auth/auth.module';
 import { CryptoModule } from './crypto/crypto.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
+import { TelegramModule } from './telegram/telegram.module';
 import { MailModule } from './mail/mail.module';
 
 @Module({
@@ -28,6 +29,7 @@ import { MailModule } from './mail/mail.module';
     UserEventsModule,
     InvitaeModule,
     WhatsappModule,
+    TelegramModule,
     MailModule,
   ],
   controllers: [AppController],
