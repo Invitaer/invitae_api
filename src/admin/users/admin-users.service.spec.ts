@@ -13,7 +13,7 @@ import { AdminUsersService } from './admin-users.service';
 import { DatabaseService } from '../../database/database.service';
 import { CryptoService } from '../../crypto/crypto.service';
 import { EmailVerificationService } from '../../auth/email-verification.service';
-import { UserRole } from '../../database/schema';
+import { BotType, UserRole } from '../../database/schema';
 
 // --- Fixtures ---
 
@@ -22,6 +22,7 @@ const MOCK_USER = {
   email: 'alice@test.com',
   name: 'Alice',
   role: UserRole.USER,
+  botType: BotType.TELEGRAM,
   createdAt: new Date(),
 };
 
@@ -30,6 +31,7 @@ const MOCK_USER_2 = {
   email: 'bob@test.com',
   name: 'Bob',
   role: UserRole.ADMIN,
+  botType: BotType.WHATSAPP,
   createdAt: new Date(),
 };
 
@@ -215,6 +217,34 @@ describe('AdminUsersService', () => {
       expect(result).toMatchObject({ id: 'uid-1', name: 'Alice' });
     });
 
+    it('persists botType when provided and defaults to telegram when omitted', async () => {
+      dbServiceMock.db = buildMockDb([MOCK_USER], 0);
+
+      await service.create({
+        name: 'Alice',
+        email: 'alice@test.com',
+        password: 'plain-secret',
+        role: UserRole.USER,
+        botType: BotType.WHATSAPP,
+      });
+
+      expect(dbServiceMock.db._internals.values).toHaveBeenCalledWith(
+        expect.objectContaining({ botType: BotType.WHATSAPP }),
+      );
+
+      dbServiceMock.db = buildMockDb([MOCK_USER], 0);
+      await service.create({
+        name: 'Alice',
+        email: 'alice@test.com',
+        password: 'plain-secret',
+        role: UserRole.USER,
+      });
+
+      expect(dbServiceMock.db._internals.values).toHaveBeenCalledWith(
+        expect.objectContaining({ botType: BotType.TELEGRAM }),
+      );
+    });
+
     it('throws ConflictException on unique email violation', async () => {
       const returning = jest.fn().mockRejectedValue({ code: '23505' });
       const values = jest.fn().mockReturnValue({ returning });
@@ -277,6 +307,16 @@ describe('AdminUsersService', () => {
       await service.update('uid-1', { name: 'New Name' });
 
       expect(mockCryptoService.hash).not.toHaveBeenCalled();
+    });
+
+    it('updates botType when provided', async () => {
+      dbServiceMock.db = buildMockDb([{ ...MOCK_USER, botType: BotType.WHATSAPP }], 0);
+
+      await service.update('uid-1', { botType: BotType.WHATSAPP });
+
+      expect(dbServiceMock.db._internals.set).toHaveBeenCalledWith(
+        expect.objectContaining({ botType: BotType.WHATSAPP }),
+      );
     });
 
     it('returns updated user without password field', async () => {

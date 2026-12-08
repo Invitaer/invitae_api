@@ -5,7 +5,7 @@ import {
   IsOptional,
   IsString,
 } from 'class-validator';
-import { UserRole } from '../../../database/schema';
+import { BotType, UserRole } from '../../../database/schema';
 
 export class UpdateUserDto {
   @IsOptional()
@@ -24,4 +24,8 @@ export class UpdateUserDto {
   @IsOptional()
   @IsEnum(UserRole)
   role?: UserRole;
+
+  @IsOptional()
+  @IsEnum(BotType)
+  botType?: BotType;
 }

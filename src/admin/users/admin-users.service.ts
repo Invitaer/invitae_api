@@ -7,7 +7,7 @@ import { ilike, or, sql, eq } from 'drizzle-orm';
 import { EmailVerificationService } from '../../auth/email-verification.service';
 import { CryptoService } from '../../crypto/crypto.service';
 import { DatabaseService } from '../../database/database.service';
-import { UserRole, users } from '../../database/schema';
+import { BotType, UserRole, users } from '../../database/schema';
 import { CreateUserDto } from './dto/create-user.dto';
 import { FindUsersQueryDto } from './dto/find-users-query.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -17,6 +17,7 @@ const SAFE_USER_FIELDS = {
   name: users.name,
   email: users.email,
   role: users.role,
+  botType: users.botType,
   createdAt: users.createdAt,
 } as const;
 
@@ -25,6 +26,7 @@ export type AdminUser = {
   name: string;
   email: string;
   role: string;
+  botType: BotType;
   createdAt: Date;
 };
 
@@ -85,6 +87,7 @@ export class AdminUsersService {
           email: dto.email,
           password: hashedPassword,
           role: dto.role ?? UserRole.USER,
+          botType: dto.botType ?? BotType.TELEGRAM,
         })
         .returning(SAFE_USER_FIELDS);
 
@@ -113,6 +116,7 @@ export class AdminUsersService {
     if (dto.name !== undefined) updateData.name = dto.name;
     if (dto.email !== undefined) updateData.email = dto.email;
     if (dto.role !== undefined) updateData.role = dto.role;
+    if (dto.botType !== undefined) updateData.botType = dto.botType;
     if (dto.password !== undefined) {
       updateData.password = await this.cryptoService.hash(dto.password);
     }
