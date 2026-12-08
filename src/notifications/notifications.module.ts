@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
+import { MessagingModule } from '../messaging/messaging.module';
 import { NotificationsService } from './notifications.service';
-import { WhatsappSenderModule } from '../whatsapp/whatsapp-sender.module';
 
 @Module({
-  imports: [WhatsappSenderModule],
+  imports: [MessagingModule],
   providers: [NotificationsService],
   exports: [NotificationsService],
 })

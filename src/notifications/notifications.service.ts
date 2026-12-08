@@ -4,12 +4,14 @@ import { buildGuestFilter } from '../admin/guests/guest-filter';
 import { DatabaseService } from '../database/database.service';
 import { Guest, RsvpStatus, events, guestPhones, guests, users } from '../database/schema';
 import {
-  DEFAULT_INVITE_MESSAGE,
-  GUEST_INVITE_TEMPLATE_LANG,
-  GUEST_INVITE_TEMPLATE_NAME,
-} from '../whatsapp/guest-invite-template.const';
+  buildGuestInvitationUrl,
+  buildGuestInviteBody,
+  extractInvitePreviewImage,
+} from '../messaging/invitation-url';
+import { MessagingStrategyResolver } from '../messaging/messaging-strategy.resolver';
+import { SendFailureReason } from '../messaging/send-outcome';
+import { RedisService } from '../redis/redis.service';
 import { normalizeWhatsappRecipient } from '../whatsapp/phone.util';
-import { SendFailureReason, SendOutcome, WhatsappClient } from '../whatsapp/whatsapp.client';
 
 /** A recipient guest plus every extra number registered in `guest_phones`. */
 type GuestWithPhones = Guest & { additionalPhones: string[] };
@@ -27,7 +29,7 @@ export interface RecipientOutcome {
  * Result of a notification dispatch.
  *
  * `delivery` is always `'live'`: every entry point (`notifySelected`,
- * `notifyAll`, `notifyPending`) attempts a real WhatsApp send per recipient.
+ * `notifyAll`, `notifyPending`) attempts a real channel send per recipient.
  * The field is kept — rather than dropped — because dashboard clients read
  * it, and the earlier `'mock'` value is simply never produced anymore.
  */
@@ -52,12 +54,13 @@ export class NotificationsService {
 
   constructor(
     private readonly databaseService: DatabaseService,
-    private readonly whatsappClient: WhatsappClient,
+    private readonly messagingStrategyResolver: MessagingStrategyResolver,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
-   * Notify a specific set of guests, scoped to the event. Sends a REAL
-   * WhatsApp interactive-button message per recipient (`delivery: 'live'`).
+   * Notify a specific set of guests, scoped to the event. Sends via the
+   * event owner's BotType strategy (`delivery: 'live'`).
    */
   async notifySelected(eventId: string, guestIds: string[]): Promise<NotificationResult> {
     this.logger.log(
@@ -139,11 +142,9 @@ export class NotificationsService {
   }
 
   /**
-   * Sends a real interactive-button WhatsApp message per recipient,
-   * SEQUENTIALLY (not in parallel) — a burst raises WABA-wide ecosystem
-   * quality signals and `131049` is a per-user throttle anyway, so
-   * concurrency buys nothing. One failure never blocks the rest of the
-   * batch. See `sdd/guest-whatsapp-notify/design` decision D6.
+   * Sends a real invitation per recipient via the event owner's messaging
+   * strategy, SEQUENTIALLY (not in parallel). One failure never blocks the
+   * rest of the batch.
    */
   private async dispatchLive(
     eventId: string,
@@ -154,21 +155,36 @@ export class NotificationsService {
     );
     if (recipients.length === 0) return this.emptyResult();
 
-    const inviterName = await this.resolveInviterName(eventId);
+    const sender = await this.messagingStrategyResolver.forEventOwner(eventId);
+    this.logger.log(
+      `Notify channel — event ${eventId}: strategy=${sender.channel}`,
+    );
+
+    const { inviterName, slug } = await this.resolveEventInviteContext(eventId);
+    const previewImageUrl = await this.resolveInvitePreviewImage(eventId);
     const outcomes: RecipientOutcome[] = [];
     let sentCount = 0;
     let failedCount = 0;
     let skippedCount = 0;
 
     for (const guest of recipients) {
-      const body = `Hola ${guest.name}, ${inviterName} te ha invitado a su evento, ¿te gustaría confirmar tu asistencia?`;
+      // Body has no raw URL — Telegram uses a "Ver invitación" button; WhatsApp
+      // strategy appends the URL line itself when invitationUrl is present.
+      const body = buildGuestInviteBody({
+        guestName: guest.name,
+        inviterName,
+        slug,
+        guestId: guest.id,
+        includeUrlLine: false,
+      });
+      const invitationUrl = buildGuestInvitationUrl(slug, guest.id);
       const buttons = [
         { id: `guest_rsvp_yes:${guest.id}`, title: 'Asistiré' },
         { id: `guest_rsvp_no:${guest.id}`, title: 'No podré asistir' },
       ];
 
       // Fan out to the primary number AND every additional number, deduped by
-      // normalized wa_id so a primary==additional guest is never double-sent.
+      // normalized phone so a primary==additional guest is never double-sent.
       const targets = this.dedupeRecipientNumbers([guest.phone, ...guest.additionalPhones]);
 
       if (targets.length === 0) {
@@ -188,11 +204,23 @@ export class NotificationsService {
       let firstHardFailure: { reason: SendFailureReason; graphCode?: number } | undefined;
 
       for (const number of targets) {
-        const outcome = await this.sendInvitation(number, body, buttons, guest, inviterName);
+        const outcome = await sender.sendInvite({
+          phone: number,
+          body,
+          buttons,
+          guestName: guest.name,
+          inviterName,
+          guestId: guest.id,
+          invitationUrl,
+          previewImageUrl,
+        });
 
         if (outcome.ok) {
           anySent = true;
-        } else if (outcome.reason !== SendFailureReason.INVALID_PHONE && !firstHardFailure) {
+        } else if (
+          outcome.reason !== SendFailureReason.INVALID_PHONE &&
+          !firstHardFailure
+        ) {
           firstHardFailure = { reason: outcome.reason, graphCode: outcome.graphCode };
         }
       }
@@ -245,9 +273,8 @@ export class NotificationsService {
 
   /**
    * Logs one WARN line per recipient the batch could not deliver to, naming
-   * the guest and the Graph reason so an operator can act on it without
-   * re-reading the whole response. The per-number transport error is already
-   * logged by `WhatsappClient`; this is the guest-level, actionable summary.
+   * the guest and the reason so an operator can act on it without
+   * re-reading the whole response.
    */
   private warnNotDelivered(
     eventId: string,
@@ -263,42 +290,8 @@ export class NotificationsService {
   }
 
   /**
-   * Sends ONE invitation to ONE number: free-form first, approved template
-   * ONLY when Graph reports the 24h customer service window is closed
-   * (`131047`) — a cold guest who never messaged the bot. Any other failure
-   * is returned as-is: `MARKETING_THROTTLED` means "wait", `INVALID_PHONE`
-   * means "fix the number", and neither is helped by a template.
-   *
-   * The template result REPLACES the free-form result, so the caller still
-   * sees exactly one outcome per number (and therefore one per guest).
-   */
-  private async sendInvitation(
-    number: string,
-    body: string,
-    buttons: { id: string; title: string }[],
-    guest: GuestWithPhones,
-    inviterName: string,
-  ): Promise<SendOutcome> {
-    const freeForm = await this.whatsappClient.sendWithResult(number, body, buttons);
-
-    if (freeForm.ok || freeForm.reason !== SendFailureReason.WINDOW_CLOSED) {
-      return freeForm;
-    }
-
-    return this.whatsappClient.sendTemplateWithResult(
-      number,
-      GUEST_INVITE_TEMPLATE_NAME,
-      GUEST_INVITE_TEMPLATE_LANG,
-      [guest.name, inviterName, DEFAULT_INVITE_MESSAGE],
-      [`guest_rsvp_yes:${guest.id}`, `guest_rsvp_no:${guest.id}`],
-    );
-  }
-
-  /**
    * Drops empty/whitespace numbers and deduplicates the rest by their
-   * normalized wa_id (`normalizeWhatsappRecipient`), keeping the first
-   * occurrence's original string. `sendWithResult` normalizes again, so
-   * returning the raw value is safe (the normalization is idempotent).
+   * normalized phone key, keeping the first occurrence's original string.
    */
   private dedupeRecipientNumbers(numbers: string[]): string[] {
     const seen = new Set<string>();
@@ -334,17 +327,19 @@ export class NotificationsService {
   }
 
   /**
-   * Resolves the inviter's display name ONCE per dispatch call — never per
-   * recipient. `events.userId -> users.name`, falling back to `events.name`
-   * when the resolved user name is empty/whitespace-only.
+   * Resolves inviter display name + event slug ONCE per dispatch — never per
+   * recipient. Name falls back to `events.name` when the owner name is blank.
+   * Slug feeds the public invitation URL in the message body.
    */
-  private async resolveInviterName(eventId: string): Promise<string> {
+  private async resolveEventInviteContext(
+    eventId: string,
+  ): Promise<{ inviterName: string; slug: string }> {
     const [event] = await this.databaseService.db
-      .select({ userId: events.userId, name: events.name })
+      .select({ userId: events.userId, name: events.name, slug: events.slug })
       .from(events)
       .where(eq(events.id, eventId));
 
-    if (!event) return '';
+    if (!event) return { inviterName: '', slug: '' };
 
     const [user] = await this.databaseService.db
       .select({ name: users.name })
@@ -352,7 +347,25 @@ export class NotificationsService {
       .where(eq(users.id, event.userId));
 
     const trimmedUserName = user?.name?.trim();
-    return trimmedUserName ? trimmedUserName : event.name;
+    return {
+      inviterName: trimmedUserName ? trimmedUserName : event.name,
+      slug: event.slug ?? '',
+    };
+  }
+
+  /** Hero/cover image from Redis invitation content — one read per dispatch. */
+  private async resolveInvitePreviewImage(
+    eventId: string,
+  ): Promise<string | undefined> {
+    try {
+      const raw = await this.redisService.get(`event:${eventId}:invitation`);
+      return extractInvitePreviewImage(raw);
+    } catch (err) {
+      this.logger.warn(
+        `Could not load invitation preview image for event ${eventId}: ${(err as Error).message}`,
+      );
+      return undefined;
+    }
   }
 
   /** Best-effort, log-and-swallow — a failure here never blocks the response. */
