@@ -29,6 +29,7 @@ export const secrets = {
   DASHBOARD_URL: process.env.DASHBOARD_URL,
   USER_DASHBOARD_URL: process.env.USER_DASHBOARD_URL,
   // Public invitation site (the `templates` app); it only reads public routes.
+  // Also used to build the guest invite links sent by the bot channels.
   INVITATION_URL: process.env.INVITATION_URL,
   // Optional comma-separated origins added to the CORS allow-list (e.g. the LAN
   // IP used to open the frontends from another device).
@@ -43,6 +44,10 @@ export const secrets = {
   WHATSAPP_APP_SECRET: process.env.WHATSAPP_APP_SECRET!,
   WHATSAPP_VERIFY_TOKEN: process.env.WHATSAPP_VERIFY_TOKEN!,
   WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID!,
+
+  // Optional while Telegram rolls out — TelegramClient fails closed with
+  // TRANSPORT when unset so WhatsApp-only environments keep booting.
+  TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
 
   SMS_API_URL: process.env.SMS_API_URL!,
   SMS_API_TOKEN: process.env.SMS_API_TOKEN!,

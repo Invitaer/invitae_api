@@ -6,3 +6,4 @@ export * from './users.schema';
 export * from './oauth-accounts.schema';
 export * from './event-users.schema';
 export * from './whatsapp-links.schema';
+export * from './telegram-phone-chats.schema';
