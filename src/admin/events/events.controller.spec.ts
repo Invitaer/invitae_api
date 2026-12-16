@@ -128,6 +128,17 @@ describe('EventsController — integration', () => {
     });
   });
 
+  describe('GET /admin/events/designs', () => {
+    it('returns 200 with the design catalog per event type (not routed as :id)', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/admin/events/designs')
+        .expect(200);
+
+      expect(response.body).toMatchObject({ wedding: ['classic', 'rustic'], xv_birth: ['classic'], general: [] });
+      expect(mockEventsService.findOne).not.toHaveBeenCalled();
+    });
+  });
+
   describe('GET /admin/events/:id', () => {
     it('returns 200 with the event when owner requests it', async () => {
       mockEventsService.findOne.mockResolvedValueOnce(MOCK_EVENT);

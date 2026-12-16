@@ -28,6 +28,10 @@ export class CreateEventDto {
 
   @IsString()
   @IsOptional()
+  design?: string;
+
+  @IsString()
+  @IsOptional()
   location?: string;
 
   @IsOptional()

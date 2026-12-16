@@ -44,12 +44,13 @@ const MOCK_EVENT: Event = {
   slug: SLUG,
   date: new Date('2027-10-24T00:00:00Z'),
   eventType: 'wedding',
+  design: 'classic',
   location: null,
   createdAt: new Date(2026, 0, 1),
 };
 
 const MOCK_INVITATION: InvitationDto = {
-  metadata: { slug: SLUG, eventType: 'wedding', language: 'es' },
+  metadata: { slug: SLUG, eventType: 'wedding', design: 'classic', language: 'es' },
   theme: { bgBase: '#fff', bgCard: '#f0f0f0', accent: '#000', text: '#111' },
   assets: { heroImage: null, music: null },
   settings: { whatsappNumber: '123', mapsUrl: 'https://maps.example.com', musicAutoplay: false },
@@ -530,6 +531,7 @@ describe('InvitaeService — stale stored content is overridden by the event row
     slug: 'susan-y-nacho-2027',
     date: new Date('2027-10-24T00:00:00Z'),
     eventType: 'wedding',
+    design: 'classic',
     location: null,
     createdAt: new Date(2026, 0, 1),
   };

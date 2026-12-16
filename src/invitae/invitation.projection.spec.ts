@@ -143,6 +143,7 @@ const EVENT: Event = {
   slug: 'susan-y-nacho-2027',
   date: SUNDAY_24_OCT_2027,
   eventType: 'wedding',
+  design: 'classic',
   location: null,
   createdAt: new Date(2026, 0, 1),
 };
@@ -181,6 +182,14 @@ describe('invitation.projection — projectInvitation', () => {
     expect(result.metadata.slug).toBe('susan-y-nacho-2027');
     expect(result.metadata.eventType).toBe('wedding');
     expect(result.metadata.language).toBe('es');
+  });
+
+  it('overwrites metadata.design from the event row', () => {
+    const content = buildContent();
+    content.metadata.design = 'stale-design';
+
+    expect(projectInvitation(content, EVENT).metadata.design).toBe('classic');
+    expect(projectInvitation(content, { ...EVENT, design: null }).metadata.design).toBeUndefined();
   });
 
   it('derives hero celebrantNames, eventDate and sideLabel', () => {

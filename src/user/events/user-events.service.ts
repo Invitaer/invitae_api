@@ -21,6 +21,7 @@ export class UserEventsService {
         slug: events.slug,
         date: events.date,
         eventType: events.eventType,
+        design: events.design,
         location: events.location,
         createdAt: events.createdAt,
       })
@@ -75,6 +76,7 @@ export class UserEventsService {
         slug: events.slug,
         date: events.date,
         eventType: events.eventType,
+        design: events.design,
         location: events.location,
         createdAt: events.createdAt,
       })
