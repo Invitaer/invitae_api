@@ -19,6 +19,8 @@ export class RedisService implements OnModuleDestroy {
       host: secrets.REDIS_HOST,
       port: parseInt(secrets.REDIS_PORT, 10),
       password: secrets.REDIS_PASSWORD || undefined,
+      // Managed Redis providers (e.g. Upstash) only accept TLS connections.
+      tls: secrets.REDIS_TLS === "true" ? {} : undefined,
       lazyConnect: false,
     });
 
