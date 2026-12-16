@@ -16,6 +16,8 @@ export const secrets = {
   REDIS_HOST: process.env.REDIS_HOST!,
   REDIS_PORT: process.env.REDIS_PORT!,
   REDIS_PASSWORD: process.env.REDIS_PASSWORD!,
+  // Optional: set to "true" to connect over TLS (required by Upstash).
+  REDIS_TLS: process.env.REDIS_TLS,
 
   JWT_SECRET: process.env.JWT_SECRET!,
 

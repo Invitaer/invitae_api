@@ -89,3 +89,27 @@ describe('RedisService.delIfEquals', () => {
     );
   });
 });
+
+describe('RedisService connection options', () => {
+  const { secrets } = jest.requireMock('../config/secrets');
+  const RedisMock = jest.requireMock('ioredis').default as jest.Mock;
+
+  const connectWith = (tlsFlag: string | undefined) => {
+    secrets.REDIS_TLS = tlsFlag;
+    (RedisService as unknown as { instance: unknown }).instance = null;
+    new RedisService();
+    return RedisMock.mock.calls[RedisMock.mock.calls.length - 1][0];
+  };
+
+  afterEach(() => {
+    delete secrets.REDIS_TLS;
+  });
+
+  it('enables TLS when REDIS_TLS is "true" (managed Redis such as Upstash)', () => {
+    expect(connectWith('true')).toEqual(expect.objectContaining({ tls: {} }));
+  });
+
+  it('keeps a plain connection when REDIS_TLS is unset (local Docker Redis)', () => {
+    expect(connectWith(undefined).tls).toBeUndefined();
+  });
+});

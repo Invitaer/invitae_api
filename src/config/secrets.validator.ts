@@ -12,6 +12,7 @@ const SECRETS: SecretConfig[] = [
   { name: 'DATABASE_URL', required: true },
   { name: 'REDIS_HOST', required: true },
   { name: 'REDIS_PORT', required: true },
+  { name: 'REDIS_TLS', required: false },
   { name: 'JWT_SECRET', required: true },
   { name: 'WHATSAPP_API_URL', required: true },
   { name: 'WHATSAPP_API_TOKEN', required: true },
