@@ -429,7 +429,7 @@ describe('EventsService', () => {
 
       await expect(
         service.create('user-uuid-1', {
-          name: 'W', slug: 'w', date: '2025-10-10', eventType: 'wedding', design: 'rustic',
+          name: 'W', slug: 'w', date: '2025-10-10', eventType: 'wedding', design: 'neon',
         }),
       ).rejects.toThrow(BadRequestException);
       expect(dbServiceMock.db.insert).not.toHaveBeenCalled();
@@ -438,9 +438,9 @@ describe('EventsService', () => {
     it('update validates a design against the stored event type', async () => {
       dbServiceMock.db = buildMockDb([{ ...mockEvent, eventType: 'wedding', design: 'classic' }]);
 
-      await service.update('event-uuid-1', 'user-uuid-1', { design: 'classic' });
+      await service.update('event-uuid-1', 'user-uuid-1', { design: 'rustic' });
 
-      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).toMatchObject({ design: 'classic' });
+      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).toMatchObject({ design: 'rustic' });
       expect(dbServiceMock.db._internals.set.mock.calls[0][0]).not.toHaveProperty('eventType');
     });
 
@@ -448,7 +448,7 @@ describe('EventsService', () => {
       dbServiceMock.db = buildMockDb([{ ...mockEvent, eventType: 'wedding', design: 'classic' }]);
 
       await expect(
-        service.update('event-uuid-1', 'user-uuid-1', { design: 'rustic' }),
+        service.update('event-uuid-1', 'user-uuid-1', { design: 'neon' }),
       ).rejects.toThrow(BadRequestException);
       expect(dbServiceMock.db.update).not.toHaveBeenCalled();
     });

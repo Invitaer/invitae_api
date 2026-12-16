@@ -9,7 +9,7 @@ type EventType = (typeof EVENT_TYPES)[number];
  * (`templates/src/designs/registry.js`), which renders `[eventType][design]`.
  */
 export const EVENT_DESIGNS: Record<EventType, readonly string[]> = {
-  wedding: ['classic'],
+  wedding: ['classic', 'rustic'],
   xv_birth: ['classic'],
   birthday: [],
   baby_shower: [],

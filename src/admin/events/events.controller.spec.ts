@@ -134,7 +134,7 @@ describe('EventsController — integration', () => {
         .get('/admin/events/designs')
         .expect(200);
 
-      expect(response.body).toMatchObject({ wedding: ['classic'], xv_birth: ['classic'], general: [] });
+      expect(response.body).toMatchObject({ wedding: ['classic', 'rustic'], xv_birth: ['classic'], general: [] });
       expect(mockEventsService.findOne).not.toHaveBeenCalled();
     });
   });

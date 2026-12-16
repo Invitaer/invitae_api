@@ -2,8 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { EVENT_DESIGNS, resolveDesign } from './event-designs';
 
 describe('EVENT_DESIGNS', () => {
-  it('lists classic as the design for wedding and xv_birth', () => {
-    expect(EVENT_DESIGNS.wedding).toEqual(['classic']);
+  it('lists classic (default) and rustic for wedding, classic for xv_birth', () => {
+    expect(EVENT_DESIGNS.wedding).toEqual(['classic', 'rustic']);
     expect(EVENT_DESIGNS.xv_birth).toEqual(['classic']);
   });
 
@@ -17,12 +17,16 @@ describe('EVENT_DESIGNS', () => {
 describe('resolveDesign', () => {
   it('returns the requested design when it belongs to the event type', () => {
     expect(resolveDesign('wedding', 'classic')).toBe('classic');
+    expect(resolveDesign('wedding', 'rustic')).toBe('rustic');
   });
 
   it('rejects a design that does not belong to the event type', () => {
-    expect(() => resolveDesign('wedding', 'rustic')).toThrow(BadRequestException);
-    expect(() => resolveDesign('wedding', 'rustic')).toThrow(
-      'Design "rustic" is not available for event type "wedding"',
+    expect(() => resolveDesign('wedding', 'neon')).toThrow(BadRequestException);
+    expect(() => resolveDesign('wedding', 'neon')).toThrow(
+      'Design "neon" is not available for event type "wedding"',
+    );
+    expect(() => resolveDesign('xv_birth', 'rustic')).toThrow(
+      'Design "rustic" is not available for event type "xv_birth"',
     );
   });
 
@@ -41,6 +45,7 @@ describe('resolveDesign', () => {
 
   it('keeps the current design when none is requested and it is still valid', () => {
     expect(resolveDesign('wedding', undefined, 'classic')).toBe('classic');
+    expect(resolveDesign('wedding', undefined, 'rustic')).toBe('rustic');
   });
 
   it('falls back to the default when the current design is not valid for the type', () => {
