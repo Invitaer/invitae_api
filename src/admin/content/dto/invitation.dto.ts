@@ -16,6 +16,10 @@ export class InvitationMetadataDto {
   @IsString()
   eventType: string;
 
+  @IsOptional()
+  @IsString()
+  design?: string;
+
   @IsString()
   language: string;
 }

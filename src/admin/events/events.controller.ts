@@ -16,6 +16,7 @@ import { Event } from '../../database/schema';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
 import { EventsService } from './events.service';
+import { EVENT_DESIGNS } from './event-designs';
 import { EventWithUsers } from './events.types';
 
 @Controller('admin/events')
@@ -35,6 +36,12 @@ export class EventsController {
   @Get()
   findAll(@CurrentUser() user: AuthUser): Promise<EventWithUsers[]> {
     return this.eventsService.findAll(user.id, user.role);
+  }
+
+  // Declared before `:id` so "designs" is not captured as an event id.
+  @Get('designs')
+  findDesigns(): Record<string, readonly string[]> {
+    return EVENT_DESIGNS;
   }
 
   @Get(':id')

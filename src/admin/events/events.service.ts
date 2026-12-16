@@ -15,6 +15,7 @@ import {
 } from '../../database/schema';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
+import { resolveDesign } from './event-designs';
 import { AssignedUser, EventWithUsers } from './events.types';
 
 interface JoinedEventUserRow {
@@ -49,6 +50,9 @@ export class EventsService {
   constructor(private readonly databaseService: DatabaseService) {}
 
   async create(userId: string, dto: CreateEventDto): Promise<Event> {
+    // Validated before touching the database: an invalid design is a 400.
+    const design = resolveDesign(dto.eventType, dto.design);
+
     try {
       const [event] = await this.databaseService.db
         .insert(events)
@@ -58,6 +62,7 @@ export class EventsService {
           slug: dto.slug,
           date: new Date(dto.date),
           eventType: dto.eventType,
+          design,
           location: dto.location,
         } as NewEvent)
         .returning();
@@ -142,6 +147,22 @@ export class EventsService {
     if (dto.date !== undefined) updateValues.date = new Date(dto.date);
     if (dto.eventType !== undefined) updateValues.eventType = dto.eventType;
     if (dto.location !== undefined) updateValues.location = dto.location;
+
+    // The design is validated against the event type, so changing either one
+    // needs the stored row (same ownership filter as the update below).
+    if (dto.eventType !== undefined || dto.design !== undefined) {
+      const [current] = await this.databaseService.db
+        .select({ eventType: events.eventType, design: events.design })
+        .from(events)
+        .where(and(eq(events.id, id), eq(events.userId, userId)));
+      if (!current) throw new NotFoundException(`Event ${id} not found`);
+
+      updateValues.design = resolveDesign(
+        dto.eventType ?? current.eventType,
+        dto.design,
+        current.design,
+      );
+    }
 
     const [event] = await this.databaseService.db
       .update(events)

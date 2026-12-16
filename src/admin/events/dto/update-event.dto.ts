@@ -21,6 +21,10 @@ export class UpdateEventDto {
 
   @IsString()
   @IsOptional()
+  design?: string;
+
+  @IsString()
+  @IsOptional()
   location?: string;
 
   @IsOptional()

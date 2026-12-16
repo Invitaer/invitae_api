@@ -10,6 +10,9 @@ export const events = pgTable('events', {
   slug: varchar('slug', { length: 255 }).notNull().unique(),
   date: timestamp('date').notNull(),
   eventType: varchar('event_type', { length: 100 }).notNull(),
+  // Invitation design for this event type (see admin/events/event-designs.ts).
+  // NULL when the type has no designs yet.
+  design: varchar('design', { length: 50 }),
   location: varchar('location', { length: 255 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

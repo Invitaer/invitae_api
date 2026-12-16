@@ -162,6 +162,7 @@ export function projectInvitation(
       ...content.metadata,
       slug: event.slug,
       eventType: event.eventType,
+      design: event.design ?? undefined,
     },
     // Same defensive standard as `data` above: the stored payload is not
     // re-validated at read time, so a `sections` container of any shape other

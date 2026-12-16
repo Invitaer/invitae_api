@@ -7,7 +7,7 @@ jest.mock('../../config/secrets', () => ({
 }));
 jest.mock('../../database/database.service');
 
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventsService } from './events.service';
 import { DatabaseService } from '../../database/database.service';
@@ -390,6 +390,94 @@ describe('EventsService', () => {
 
       await expect(
         service.findOne('event-uuid-1', 'different-user-id', UserRole.USER),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('design selection', () => {
+    it('create stores the requested design when it belongs to the event type', async () => {
+      dbServiceMock.db = buildMockDb([mockEvent]);
+
+      await service.create('user-uuid-1', {
+        name: 'W', slug: 'w', date: '2025-10-10', eventType: 'wedding', design: 'classic',
+      });
+
+      expect(dbServiceMock.db._internals.values.mock.calls[0][0]).toMatchObject({
+        eventType: 'wedding',
+        design: 'classic',
+      });
+    });
+
+    it('create defaults to the type\'s first design when none is given', async () => {
+      dbServiceMock.db = buildMockDb([mockEvent]);
+
+      await service.create('user-uuid-1', { name: 'W', slug: 'w', date: '2025-10-10', eventType: 'wedding' });
+
+      expect(dbServiceMock.db._internals.values.mock.calls[0][0]).toMatchObject({ design: 'classic' });
+    });
+
+    it('create stores null for a type without designs', async () => {
+      dbServiceMock.db = buildMockDb([mockEvent]);
+
+      await service.create('user-uuid-1', { name: 'G', slug: 'g', date: '2025-10-10', eventType: 'general' });
+
+      expect(dbServiceMock.db._internals.values.mock.calls[0][0]).toMatchObject({ design: null });
+    });
+
+    it('create rejects a design not available for the event type without inserting', async () => {
+      dbServiceMock.db = buildMockDb([mockEvent]);
+
+      await expect(
+        service.create('user-uuid-1', {
+          name: 'W', slug: 'w', date: '2025-10-10', eventType: 'wedding', design: 'rustic',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(dbServiceMock.db.insert).not.toHaveBeenCalled();
+    });
+
+    it('update validates a design against the stored event type', async () => {
+      dbServiceMock.db = buildMockDb([{ ...mockEvent, eventType: 'wedding', design: 'classic' }]);
+
+      await service.update('event-uuid-1', 'user-uuid-1', { design: 'classic' });
+
+      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).toMatchObject({ design: 'classic' });
+      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).not.toHaveProperty('eventType');
+    });
+
+    it('update rejects a design not available for the stored event type', async () => {
+      dbServiceMock.db = buildMockDb([{ ...mockEvent, eventType: 'wedding', design: 'classic' }]);
+
+      await expect(
+        service.update('event-uuid-1', 'user-uuid-1', { design: 'rustic' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(dbServiceMock.db.update).not.toHaveBeenCalled();
+    });
+
+    it('update resets the design when the event type changes to one without it', async () => {
+      dbServiceMock.db = buildMockDb([{ ...mockEvent, eventType: 'wedding', design: 'classic' }]);
+
+      await service.update('event-uuid-1', 'user-uuid-1', { eventType: 'general' });
+
+      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).toMatchObject({
+        eventType: 'general',
+        design: null,
+      });
+    });
+
+    it('update leaves design untouched when neither eventType nor design change', async () => {
+      dbServiceMock.db = buildMockDb([mockEvent]);
+
+      await service.update('event-uuid-1', 'user-uuid-1', { name: 'Renamed' });
+
+      expect(dbServiceMock.db.select).not.toHaveBeenCalled();
+      expect(dbServiceMock.db._internals.set.mock.calls[0][0]).not.toHaveProperty('design');
+    });
+
+    it('update throws NotFoundException when the event is not owned (design change)', async () => {
+      dbServiceMock.db = buildMockDb([]);
+
+      await expect(
+        service.update('event-uuid-1', 'other-user', { design: 'classic' }),
       ).rejects.toThrow(NotFoundException);
     });
   });
