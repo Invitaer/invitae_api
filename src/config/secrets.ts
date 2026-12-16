@@ -56,4 +56,7 @@ export const secrets = {
   // Optional envelope "From". Falls back to MAIL_USER when unset so existing
   // environments keep working without a new required secret.
   MAIL_FROM: process.env.MAIL_FROM,
+  // `smtp` (default) or `resend` (HTTPS API, for hosts that block SMTP).
+  MAIL_TRANSPORT: process.env.MAIL_TRANSPORT,
+  RESEND_API_KEY: process.env.RESEND_API_KEY,
 };

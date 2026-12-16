@@ -1,3 +1,5 @@
+import { parseMailTransport } from '../mail/mail-sender.factory';
+
 interface SecretConfig {
   name: string;
   required: boolean;
@@ -21,11 +23,6 @@ const SECRETS: SecretConfig[] = [
   { name: 'WHATSAPP_PHONE_NUMBER_ID', required: true },
   { name: 'SMS_API_URL', required: true },
   { name: 'SMS_API_TOKEN', required: true },
-  { name: 'MAIL_HOST', required: true },
-  { name: 'MAIL_PORT', required: true },
-  { name: 'MAIL_USER', required: true },
-  { name: 'MAIL_PASS', required: true },
-  { name: 'MAIL_FROM', required: false },
   { name: 'GOOGLE_CLIENT_ID', required: false },
   { name: 'GOOGLE_CLIENT_SECRET', required: false },
   { name: 'GOOGLE_CALLBACK_URL', required: false },
@@ -34,11 +31,36 @@ const SECRETS: SecretConfig[] = [
   { name: 'FACEBOOK_CALLBACK_URL', required: false },
 ];
 
+/**
+ * Mail secrets depend on MAIL_TRANSPORT: the SMTP adapter needs host and
+ * credentials; the Resend HTTP adapter needs its API key and an explicit From.
+ */
+const MAIL_SECRETS: Record<'smtp' | 'resend', SecretConfig[]> = {
+  smtp: [
+    { name: 'MAIL_HOST', required: true },
+    { name: 'MAIL_PORT', required: true },
+    { name: 'MAIL_USER', required: true },
+    { name: 'MAIL_PASS', required: true },
+    { name: 'MAIL_FROM', required: false },
+  ],
+  resend: [
+    { name: 'RESEND_API_KEY', required: true },
+    { name: 'MAIL_FROM', required: true },
+  ],
+};
+
 export function validateSecrets(): void {
   const missing: string[] = [];
   const empty: string[] = [];
 
-  for (const secret of SECRETS) {
+  const transport = parseMailTransport(process.env.MAIL_TRANSPORT);
+  if (!transport) {
+    throw new Error(
+      `\n\nSecrets validation failed:\nMAIL_TRANSPORT must be "smtp" or "resend", got "${process.env.MAIL_TRANSPORT}"`,
+    );
+  }
+
+  for (const secret of [...SECRETS, ...MAIL_SECRETS[transport]]) {
     const value = process.env[secret.name];
 
     if (!value) {
