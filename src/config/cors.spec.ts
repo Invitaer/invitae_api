@@ -50,6 +50,7 @@ describe('isLocalNetworkOrigin', () => {
     'http://10.0.0.5:3000',
     'http://172.16.0.1:8091',
     'http://172.31.255.255:8090',
+    'HTTP://LOCALHOST:5173',
   ])('accepts %s', (origin) => {
     expect(isLocalNetworkOrigin(origin)).toBe(true);
   });
@@ -66,6 +67,9 @@ describe('isLocalNetworkOrigin', () => {
     'ftp://localhost',
     'not a url',
     'null',
+    'http://localhost@evil.com',
+    'http://[::ffff:7f00:1]',
+    'file://localhost',
   ])('rejects %s', (origin) => {
     expect(isLocalNetworkOrigin(origin)).toBe(false);
   });
