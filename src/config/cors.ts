@@ -54,18 +54,22 @@ export function isLocalNetworkOrigin(origin: string): boolean {
   return PRIVATE_IPV4.some((range) => range.test(host));
 }
 
+// Only these environments open CORS to the local network.
+const LOCAL_NETWORK_ENVS = new Set(['development', 'test']);
+
 type OriginCallback = (err: Error | null, allow?: boolean) => void;
 
 /**
- * CORS origin check. The configured frontends are always allowed. Outside
- * production any localhost or private-network origin is allowed too, so the
- * apps can be opened by localhost or by LAN IP (e.g. from a phone) on any port
- * without listing each one. Public origins are never allowed implicitly: the
+ * CORS origin check. The configured frontends are always allowed. In
+ * development and test any localhost or private-network origin is allowed too,
+ * so the apps can be opened by localhost or by LAN IP (e.g. from a phone) on any
+ * port without listing each one. Any other NODE_ENV (unset, 'prod', 'staging',
+ * 'production') fails closed. Public origins are never allowed implicitly: the
  * API sends credentials, so a wildcard would let any site act as the user.
  */
 export function corsOriginPolicy(env: CorsEnv) {
   const allowed = new Set(corsOrigins(env));
-  const allowLocalNetwork = env.NODE_ENV !== 'production';
+  const allowLocalNetwork = LOCAL_NETWORK_ENVS.has(env.NODE_ENV ?? '');
 
   return (origin: string | undefined, callback: OriginCallback): void => {
     if (!origin) return callback(null, true);

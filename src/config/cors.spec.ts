@@ -93,10 +93,17 @@ describe('corsOriginPolicy', () => {
     expect(decide(env, 'https://invitae.com')).toEqual({ err: null, allow: true });
   });
 
-  it('allows any localhost or private-network origin outside production', () => {
+  it('allows any localhost or private-network origin in development and test', () => {
     expect(decide({ NODE_ENV: 'development' }, 'http://192.168.68.73:8095')).toEqual({ err: null, allow: true });
-    expect(decide({}, 'http://localhost:5173')).toEqual({ err: null, allow: true });
+    expect(decide({ NODE_ENV: 'test' }, 'http://localhost:5173')).toEqual({ err: null, allow: true });
   });
+
+  it.each([undefined, '', 'prod', 'staging', 'Production', 'production'])(
+    'fails closed for local-network origins when NODE_ENV is %p',
+    (NODE_ENV) => {
+      expect(decide({ NODE_ENV }, 'http://192.168.68.73:8095')).toEqual({ err: null, allow: false });
+    },
+  );
 
   it('rejects public origins outside production', () => {
     expect(decide({ NODE_ENV: 'development' }, 'https://evil.example')).toEqual({ err: null, allow: false });
